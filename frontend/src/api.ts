@@ -1,6 +1,17 @@
 export type Health = { llm_configured: boolean; model: string; a2a_configured: boolean }
 export type Source = { type: 'source'; id: number; title: string; url: string; snippet: string }
-export type Progress = { type: 'progress'; stage: string; content: string; query?: string }
+export type Progress = {
+  type: 'progress'
+  stage: string
+  content: string
+  query?: string
+  analyst?: number
+  status?: 'started' | 'completed'
+  source_ids?: number[]
+  notes?: string
+  feedback?: string
+}
+export type BriefInput = { message: string; team: boolean }
 type Frame =
   | Progress
   | Source
@@ -31,7 +42,7 @@ export async function createThread(signal: AbortSignal): Promise<string> {
 
 export async function run(
   id: string,
-  input: { message: string } | { resume: 'approve' | 'reject'; draft_id: string },
+  input: BriefInput | { resume: 'approve' | 'reject'; draft_id: string },
   receive: (frame: Frame) => void,
   signal: AbortSignal,
 ) {

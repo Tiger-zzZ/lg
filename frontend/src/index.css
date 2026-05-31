@@ -148,3 +148,18 @@ aside p, .waiting p { color: var(--muted); margin: 5px 0; font-size: 13px; }
   .decision strong { font-size: 13px; }
   .report h1 { font-size: 28px; }
 }
+.modes { display: flex; gap: 3px; padding: 4px; background: #f1f4f1; border-radius: 10px; }
+.modes button { padding: 7px 12px; font-size: 14px; color: #53675f; border-radius: 7px; }
+.modes button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px #14291821; color: var(--green); font-weight: 600; }
+.route { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.notes summary { font-size: 13px; color: var(--green); font-weight: 550; }
+.notes p { white-space: pre-line; color: var(--ink); }
+.notes .citation { font-size: 13px; }
+[role="alert"] button { color: var(--ink); margin-top: 16px; }
+@media (max-width: 600px) {
+  .bar:has(.modes) { flex-wrap: wrap; gap: 14px; }
+  .modes, .modes + button { width: 100%; justify-content: center; }
+  .modes button { flex: 1; padding: 8px 3px; font-size: 13px; justify-content: center; }
+  .connection summary { max-width: 145px; overflow-wrap: anywhere; }
+  .route { font-size: 12px; }
+}

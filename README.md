@@ -6,52 +6,37 @@ Ask a question, inspect the evidence behind each claim and approve a Markdown re
 
 ## Run locally
 
-Use Python 3.11 or later, [uv](https://docs.astral.sh/uv/) and Node.js 22.12 or later.
-
-Start the API from the repository root.
+Use Python 3.11+, [uv](https://docs.astral.sh/uv/) and Node.js 22.12+ with npm. On macOS or Linux, run this command from the repository root to start the web app, API and [A2A worker](extras/a2a/README.md) together.
 
 ```sh
-cd backend
-uv sync --frozen
-uv run --frozen uvicorn app.main:app --port 8000
+python3 dev.py --a2a --claude-code
 ```
 
-In a second terminal, start the web app.
+This setup uses a signed-in [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) with `--safe-mode` support. Each research role runs in a temporary directory with tools, MCP servers and session persistence disabled. The launcher installs missing dependencies and checks that all three services are ready. Press Ctrl+C to stop them.
 
-```sh
-cd frontend
-npm ci
-npm run dev
-```
+Open [LG Research](http://127.0.0.1:3000/), choose **Multi-agent** and try *How does pumped hydro store electricity, and which site conditions limit its use?* Expand **View notes** for each analyst and click a citation to compare the draft with its source.
 
-Open [127.0.0.1:3000](http://127.0.0.1:3000) and try *How do solar panels generate electricity?*
+### Other configurations
 
-- **Source digest** works without a model key. It sends the question to English Wikipedia and Crossref, then groups the retrieved excerpts with links.
-- **Deep research** uses an OpenAI-compatible chat model. Copy `backend/.env.example` to `backend/.env`, set `OPENAI_API_KEY` and restart the API. Set `OPENAI_MODEL` and `OPENAI_BASE_URL` to use another provider. The model receives the question and retrieved excerpts.
+| Command | What runs |
+| --- | --- |
+| `python3 dev.py` | The web app and API, with retrieval in the API process. |
+| `python3 dev.py --a2a` | The same app with retrieval delegated to a separate worker on port 9999. |
+| `python3 dev.py --claude-code` | Claude Code with in-process retrieval. |
 
-Click a citation to inspect its source. **Approve & save** writes the reviewed text to `backend/.workspace/<thread-id>.md` and enables the Markdown download. **Reject** discards the draft. Each new question gets its own thread.
+For an OpenAI-compatible model, copy [backend/.env.example](backend/.env.example) to `backend/.env`, set `OPENAI_API_KEY` and choose `OPENAI_MODEL` and `OPENAI_BASE_URL` for your provider. Start without `--claude-code`. With no model configured, **Source digest** searches an English phrase and collects linked excerpts for review.
 
-## How research runs
+The [backend guide](backend/README.md) covers separate API startup, streaming requests, PostgreSQL checkpoints and the tool-calling supervisor. To run the web app separately, run `npm ci` and `npm run dev` in `frontend/`.
 
-1. The planner breaks the question into up to three searches.
-2. A researcher queries Wikipedia and Crossref locally or through an A2A worker. Sources are deduplicated by URL and numbered in retrieval order.
-3. The writer uses the collected excerpts to draft the report. The reviewer checks the claims and citations and can request one revision.
-4. The graph checks citation numbers, appends the source links and pauses for approval. A decision applies to one draft in one thread.
+## Follow a report from question to approval
 
-The evidence consists of encyclopedia introductions and paper abstracts. Open the linked sources to check details that need the full text.
+1. **Plan.** A model turns the question into up to three English search queries. The report follows the language of the question.
+2. **Retrieve.** Each query goes to English Wikipedia and Crossref. With A2A enabled, a worker receives the query via A2A 1.0 JSON-RPC and returns a structured source list. The coordinator merges duplicate URLs and assigns stable source numbers.
+3. **Analyze.** In **Multi-agent** mode, independent analysts read different sets of excerpts in parallel. Each can cite only the sources assigned to that query. **Deep research** sends the evidence directly to the writer.
+4. **Write and review.** The writer drafts a report from the excerpts and any cited notes. A separate reviewer can request one more search and one revision. Expand **Review comments** to see the requested changes. Revised reports go through review again.
+5. **Decide.** **Approve & save** writes the report to `backend/.workspace/<thread-id>.md` and enables a Markdown download. **Reject** discards the draft. Each decision applies to a single draft. The report lists only cited sources. The sidebar retains all retrieved excerpts.
 
-### Delegate retrieval over A2A
-
-Run the [research worker](extras/a2a/README.md) in another terminal.
-
-```sh
-cd backend
-uv run --frozen --extra a2a python ../extras/a2a/server.py
-```
-
-Set `A2A_RESEARCH_URL=http://127.0.0.1:9999/` in `backend/.env` and restart the API. When sharing the same Python environment, use `uv run --frozen --extra a2a uvicorn app.main:app --port 8000` to keep the worker dependencies installed.
-
-The worker receives search queries over A2A 1.0 JSON-RPC and returns a structured list of sources. The coordinator handles writing, review and approval. The [backend guide](backend/README.md) covers the streaming API, persistence and additional graphs.
+The model provider receives the question and evidence, including encyclopedia introductions and paper abstracts. Model calls use your configured account. Open the linked publications for methods and details beyond the excerpts.
 
 ## Offline demo
 
@@ -68,7 +53,7 @@ npm ci
 LG_API_PROXY=http://127.0.0.1:8010 npm run dev
 ```
 
-Choose the first example. The demo uses the same workflow for every prompt and stores approved reports in a temporary directory.
+Choose **Multi-agent**, open the first example and expand both analysts' notes to reproduce the screenshot. The demo uses the same workflow for every prompt and stores approved reports in a temporary directory.
 
 ## Tests
 

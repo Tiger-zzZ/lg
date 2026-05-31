@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { createThread, run, type Health, type Progress, type Source } from './api'
+import { createThread, run, type BriefInput, type Health, type Progress, type Source } from './api'
 import { Icon, Landscape, Mark } from './Artwork'
 
 const examples = [
@@ -21,19 +21,24 @@ function Connection({ health, refresh }: { health?: Health | null; refresh: () =
     <div className="details">
       <strong>{health?.a2a_configured ? 'A2A researcher' : 'Local researcher'}</strong>
       <p>{health ? (health.llm_configured ? 'Your model plans the search, writes a report and reviews its claims.' :
-        'Search and save source excerpts. To generate a report, set OPENAI_API_KEY in backend/.env and restart the server.') :
+        'Search and save source excerpts. For reports, start with --claude-code or set OPENAI_API_KEY in backend/.env and restart.') :
         'Check that the research server is running and the Vite proxy points to it.'}</p>
       <button onClick={refresh}>Check connection</button>
     </div>
   </details>
 }
 
-function Brief({ start, health }: { start: (text: string) => void; health?: Health | null }) {
-  const [question, setQuestion] = useState('')
+function Brief({ start, health, initial }: {
+  start: (input: BriefInput) => void
+  health?: Health | null
+  initial: BriefInput
+}) {
+  const [question, setQuestion] = useState(initial.message)
+  const [team, setTeam] = useState(initial.team)
   const field = useRef<HTMLTextAreaElement>(null)
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (question.trim()) start(question.trim())
+    if (question.trim() && health) start({ message: question.trim(), team: team && health.llm_configured })
   }
   return <main className="intro">
     <Landscape />
@@ -45,12 +50,19 @@ function Brief({ start, health }: { start: (text: string) => void; health?: Heal
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.form?.requestSubmit()
         }} />
       <div className="bar">
-        <span className="mode"><Icon name={health?.a2a_configured ? 'team' : 'search'} />
-          {health && !health.llm_configured ? 'Source digest' : 'Deep research'}
-          {health?.a2a_configured && ' · A2A'}
-        </span>
+        {health?.llm_configured ? <div className="modes" role="group" aria-label="Research mode">
+          <button type="button" aria-pressed={!team} onClick={() => setTeam(false)}>
+            <Icon name="search" size={16} /> Deep research</button>
+          <button type="button" aria-pressed={team} onClick={() => setTeam(true)}>
+            <Icon name="team" size={16} /> Multi-agent</button>
+        </div> : <span className="mode"><Icon name="search" />Source digest</span>}
         <button className="primary" disabled={!question.trim() || !health}>Start research <Icon name="arrow" /></button>
       </div>
+      {health && <p className="route">
+        {health.a2a_configured ? 'A2A worker' : 'Local search'} · {health.llm_configured ?
+          (team ? 'Parallel analysts compare sources before writing and review.' : 'Plan, search, write and review a cited report.') :
+          'Collect source excerpts without a language model.'}
+      </p>}
     </form>
     {health === null && <p role="alert">Start the research server, then use the Offline menu to reconnect.</p>}
     <section className="examples" aria-label="Example questions">
@@ -75,6 +87,50 @@ function Sources({ sources }: { sources: Source[] }) {
 
 type Phase = 'ready' | 'running' | 'approval' | 'rejected' | 'saved' | 'error'
 
+function Waiting({ events, count }: { events: Progress[]; count: number }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const reading = events.filter(item => item.status === 'started').length
+  return <div className="waiting">
+    <Icon name="file" size={30} />
+    <h3>{reading ? `${reading} ${reading === 1 ? 'analyst is' : 'analysts are'} reading…` :
+      events[events.length - 1]?.content || 'Starting research…'}</h3>
+    <p>{count} {count === 1 ? 'source' : 'sources'} collected · {Math.floor(seconds / 60)}m {seconds % 60}s elapsed</p>
+  </div>
+}
+
+function Activity({ events, busy }: { events: Progress[]; busy: boolean }) {
+  return <>
+    <h2>Activity</h2>
+    <ol className={busy ? 'running' : ''} aria-live="polite">
+      {events.length === 0 && busy && <li>Starting research…</li>}
+      {events.map((item, i) => <li key={i}>
+        {item.analyst ? <>
+          <strong>Analyst {item.analyst}</strong> · {item.status === 'completed' ?
+            (item.notes ? 'Notes ready' : 'Insufficient evidence') : 'Reading'}
+          <p>{item.query}</p>
+          {item.notes && <details className="notes">
+            <summary>View notes <Icon name="chevron" size={14} /></summary>
+            <p>{item.notes.split(/(\[\d+\])/).map((part, j) => {
+              const id = Number(part.slice(1, -1))
+              return part.startsWith('[') && item.source_ids?.includes(id) ?
+                <a className="citation" key={j} href={`#source-${id}`}>{part}</a> : part
+            })}</p>
+          </details>}
+        </> : item.content}
+        {item.feedback && <details className="notes">
+          <summary>Review comments <Icon name="chevron" size={14} /></summary>
+          <p>{item.feedback}</p>
+        </details>}
+      </li>)}
+    </ol>
+  </>
+}
+
 function Report({ draft, sources }: { draft: string; sources: Source[] }) {
   // Resolve numeric citations without rewriting the Markdown saved on disk.
   const references = sources.map(s => `[${s.id}]: #source-${s.id}`).join('\n')
@@ -95,7 +151,7 @@ function Report({ draft, sources }: { draft: string; sources: Source[] }) {
 export default function App() {
   const [health, setHealth] = useState<Health | null>()
   const [phase, setPhase] = useState<Phase>('ready')
-  const [question, setQuestion] = useState('')
+  const [brief, setBrief] = useState<BriefInput>({ message: '', team: false })
   const [log, setLog] = useState<Progress[]>([])
   const [sources, setSources] = useState<Source[]>([])
   const [draft, setDraft] = useState('')
@@ -117,7 +173,7 @@ export default function App() {
     return () => active.current?.abort()
   }, [])
 
-  function reset() {
+  function reset(edit = false) {
     active.current?.abort()
     active.current = undefined
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
@@ -126,11 +182,12 @@ export default function App() {
     setSources([])
     setDraft('')
     setError('')
+    if (!edit) setBrief({ message: '', team: false })
     setPhase('ready')
     check()
   }
 
-  async function research(input: { message: string } | { resume: 'approve' | 'reject' }) {
+  async function research(input: BriefInput | { resume: 'approve' | 'reject' }) {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
@@ -139,7 +196,7 @@ export default function App() {
     setPhase('running')
     try {
       if ('message' in input) {
-        setQuestion(input.message)
+        setBrief(input)
         thread.current = await createThread(signal)
       }
       let outcome: Phase | undefined
@@ -147,7 +204,8 @@ export default function App() {
         if (signal.aborted) return
         switch (frame.type) {
           case 'progress':
-            setLog(items => [...items, frame])
+            setLog(items => frame.analyst && frame.status === 'completed' ?
+              [...items.filter(item => item.analyst !== frame.analyst), frame] : [...items, frame])
             if (frame.stage === 'rejected') outcome = 'rejected'
             break
           case 'source':
@@ -178,27 +236,24 @@ export default function App() {
       <div className="brand"><Mark />LG Research</div>
       <div className="controls">
         <Connection health={health} refresh={check} />
-        {phase !== 'ready' && <button className="secondary" onClick={reset} disabled={busy && !!draft}>
+        {phase !== 'ready' && <button className="secondary" onClick={() => reset()} disabled={busy && !!draft}>
           <Icon name="plus" size={16} /> New research</button>}
       </div>
     </header>
-    {phase === 'ready' ? <Brief start={message => research({ message })} health={health} /> :
+    {phase === 'ready' ? <Brief start={research} initial={brief} health={health} /> :
       <main className="workspace">
-        <div className="eyebrow">Research question</div>
-        <h1>{question}</h1>
+        <div className="eyebrow">{brief.team ? 'Multi-agent research' : 'Research question'}
+          {health?.a2a_configured && ' · A2A'}</div>
+        <h1>{brief.message}</h1>
         <div className="columns">
           <aside>
-            <h2>Activity</h2>
-            <ol className={busy ? 'running' : ''} aria-live="polite">
-              {log.length === 0 && busy && <li>Starting research…</li>}
-              {log.map((item, i) => <li key={i}>{item.content}
-                {item.query && !item.content.includes(item.query) && <p>{item.query}</p>}
-              </li>)}
-            </ol>
+            <Activity events={log} busy={busy} />
             {sources.length > 0 && <Sources sources={sources} />}
           </aside>
           <div className="paper">
-            {error && <div role="alert">{error}</div>}
+            {error && <div role="alert"><p>{error}</p>
+              <button className="secondary" onClick={() => reset(true)}>Edit question</button>
+            </div>}
             {draft ? <>
               <div className="decision" role="status">
                 {phase === 'approval' && <>
@@ -215,11 +270,7 @@ export default function App() {
                 </>}
               </div>
               <Report draft={draft} sources={sources} />
-            </> : busy && <div className="waiting">
-              <Icon name="file" size={30} />
-              <h3>{log[log.length - 1]?.content || 'Starting research…'}</h3>
-              <p>{sources.length} {sources.length === 1 ? 'source' : 'sources'} collected</p>
-            </div>}
+            </> : busy && <Waiting events={log} count={sources.length} />}
           </div>
         </div>
       </main>}
