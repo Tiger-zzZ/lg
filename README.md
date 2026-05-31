@@ -1,8 +1,20 @@
 # LG Research
 
-Ask a question, inspect the evidence behind each claim and approve a Markdown report. A LangGraph workflow plans searches, gathers sources, drafts the answer and reviews it before you decide what to save.
+LG Research turns a question into a cited Markdown report. Follow the search in real time, inspect the excerpts behind each claim and decide whether to save the draft.
 
-![An offline example showing search activity, source excerpts and a draft awaiting review](docs/report.png)
+[Run locally](#run-locally) · [How it works](#how-it-works) · [Offline demo](#offline-demo)
+
+## A live run on pumped storage
+
+*How do two reservoirs help meet peak electricity demand, and what terrain favors pumped storage?*
+
+For this Chinese-language question, an A2A worker searched English Wikipedia and Crossref. **Three analysts** read the results in parallel, covering the storage mechanism, reservoir cycling and site selection. The coordinator kept **11 distinct sources** after merging duplicate URLs.
+
+The approved report cites **4 sources** using the original search numbers. Citation [9] links the explanation of peak demand to a specific plant, [Taum Sauk](https://en.wikipedia.org/wiki/Taum_Sauk_Hydroelectric_Power_Station).
+
+[Read the Chinese report downloaded after approval](docs/pumped-storage.md) · [Inspect the saved report and analyst notes](docs/pumped-storage.png)
+
+![Three analysts and the approved Chinese report on pumped storage, with citations to sources 1, 4, 5 and 9](docs/pumped-storage.png)
 
 ## Run locally
 
@@ -28,19 +40,46 @@ For an OpenAI-compatible model, copy [backend/.env.example](backend/.env.example
 
 The [backend guide](backend/README.md) covers separate API startup, streaming requests, PostgreSQL checkpoints and the tool-calling supervisor. To run the web app separately, run `npm ci` and `npm run dev` in `frontend/`.
 
-## Follow a report from question to approval
+## How it works
 
-1. **Plan.** A model turns the question into up to three English search queries. The report follows the language of the question.
-2. **Retrieve.** Each query goes to English Wikipedia and Crossref. With A2A enabled, a worker receives the query via A2A 1.0 JSON-RPC and returns a structured source list. The coordinator merges duplicate URLs and assigns stable source numbers.
-3. **Analyze.** In **Multi-agent** mode, independent analysts read different sets of excerpts in parallel. Each can cite only the sources assigned to that query. **Deep research** sends the evidence directly to the writer.
-4. **Write and review.** The writer drafts a report from the excerpts and any cited notes. A separate reviewer can request one more search and one revision. Expand **Review comments** to see the requested changes. Revised reports go through review again.
-5. **Decide.** **Approve & save** writes the report to `backend/.workspace/<thread-id>.md` and enables a Markdown download. **Reject** discards the draft. Each decision applies to a single draft. The report lists only cited sources. The sidebar retains all retrieved excerpts.
+**A2A** controls where retrieval runs. With `--a2a`, the [client](backend/app/a2a_client.py) sends queries over A2A 1.0 JSON-RPC to a [separate worker process](extras/a2a/server.py). Without it, the API searches the same providers directly.
+
+**Multi-agent** controls how the [LangGraph workflow](backend/app/graphs/deep_research.py) reads the evidence. Each analyst is a separate call to the configured model and can cite only its assigned excerpts. **Deep research** skips these calls and sends the evidence directly to the writer.
+
+```mermaid
+sequenceDiagram
+    participant U as Reader
+    participant G as LangGraph
+    participant W as A2A worker
+    participant M as Model
+    U->>G: Ask a question
+    G->>M: Plan up to three English queries
+    M-->>G: Search plan
+    G->>W: Send each query
+    W-->>G: Titles, URLs and excerpts
+    G->>G: Merge duplicate URLs and number sources
+    opt Multi-agent
+        G->>M: Assign one analyst per result set in parallel
+        M-->>G: Cited notes or insufficient evidence
+    end
+    G->>M: Write from excerpts and any notes
+    M-->>G: Draft in the original language
+    G->>M: Check the draft against the excerpts
+    M-->>G: Decision and comments
+    G-->>U: Show the draft once it passes review
+    U->>G: Approve or reject this draft
+    G-->>U: Offer a Markdown download on approval
+```
+
+The reviewer may request one follow-up search and one revision. Expand **Review comments** to see why. A revised draft goes through review again.
+
+**Approve & save** writes `backend/.workspace/<thread-id>.md` and enables a Markdown download. **Reject** discards the draft. Each decision applies to a single draft. The report lists only cited sources. The sidebar retains all retrieved excerpts.
 
 The model provider receives the question and evidence, including encyclopedia introductions and paper abstracts. Model calls use your configured account. Open the linked publications for methods and details beyond the excerpts.
 
 ## Offline demo
 
-The screenshot uses a fixed solar-panel question, two sample sources and scripted model responses. Launch these commands in separate terminals from the repository root.
+Try the review workflow without a model account. This demo uses a fixed solar-panel question, two sample sources and scripted responses. Launch these commands in separate terminals from the repository root.
 
 ```sh
 cd backend
@@ -55,11 +94,13 @@ LG_API_PROXY=http://127.0.0.1:8010 npm run dev
 
 Choose **Multi-agent**, open the first example and expand both analysts' notes to reproduce the screenshot. The demo uses the same workflow for every prompt and stores approved reports in a temporary directory.
 
+![Offline demo showing two analysts and a solar-panel draft awaiting review](docs/report.png)
+
 ## Tests
 
 ```sh
-(cd backend && uv run --frozen --extra dev --extra a2a pytest)
+(cd backend && uv run --locked --extra dev --extra a2a python -m pytest)
 (cd frontend && npm ci && npm run build)
 ```
 
-The backend tests exercise the A2A client and worker, citation review, approval, rejection and report downloads with local fixtures.
+[CI](.github/workflows/ci.yml) runs the backend tests and builds the web app. Local fixtures exercise the A2A client and worker, citation review, approval, rejection and report downloads without a model key.
