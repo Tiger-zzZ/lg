@@ -37,7 +37,7 @@ Add `"team": true` to the initial message to assign a separate analyst to each q
 
 Each server-sent event contains one JSON object.
 
-- `progress` includes the stage and search queries. At the `analyst` stage, `analyst` identifies the reader, `source_ids` lists its evidence and `status` is `started` or `completed`. Completed events include `notes`. A reviewer requesting changes includes `feedback` in a review event.
+- `progress` includes the stage and search queries. At the `analyst` stage, `analyst` identifies the reader, `source_ids` lists its evidence and `status` is `started` or `completed`. Completed events include `notes`. Review events include `feedback` when the reviewer explains a decision.
 - `source` has a numeric ID, title, URL and excerpt. IDs follow query order and remain stable during follow-up searches.
 - `interrupt` contains `value.draft` and `value.draft_id`. Send the matching ID with `approve` or `reject`.
 

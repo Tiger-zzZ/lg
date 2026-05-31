@@ -96,19 +96,32 @@ def test_internal_exception_does_not_reach_the_stream(settings):
     assert "private diagnostics" not in str(frames)
 
 
+def test_review_decision_is_separate_from_its_explanation(settings):
+    model = FakeToolChatModel(responses=[
+        AIMessage(content="storage"),
+        AIMessage(content="A supported claim [1]"),
+        AIMessage(content="ACCEPT\nThe excerpt supports the claim."),
+    ])
+    with TestClient(create_app(settings, model=model, search=search)) as client:
+        frames = run(client, thread(client), message="Question")
+        assert pending(frames)["draft"].startswith("A supported claim [1]")
+        assert [f["feedback"] for f in frames if "feedback" in f] == ["The excerpt supports the claim."]
+        assert all(f.get("stage") != "revise" for f in frames)
+
+
 def test_revised_draft_must_pass_review(settings):
     model = FakeToolChatModel(responses=[
         AIMessage(content="example"),
         AIMessage(content="Claim [1]"),
         AIMessage(content="ACCEPTABLE but unsupported"),
         AIMessage(content="Different claim [1]"),
-        AIMessage(content="REVISE. Still unsupported."),
+        AIMessage(content="ACCEPT\nREVISE. Still unsupported."),
     ])
     with TestClient(create_app(settings, model=model, search=search)) as client:
         params = thread(client)
         frames = run(client, params, message="Question")
         assert [f["feedback"] for f in frames if "feedback" in f] == [
-            "ACCEPTABLE but unsupported", "REVISE. Still unsupported."
+            "ACCEPTABLE but unsupported", "ACCEPT\nREVISE. Still unsupported."
         ]
         assert frames[-1]["type"] == "error"
         assert not any(f["type"] == "interrupt" for f in frames)
