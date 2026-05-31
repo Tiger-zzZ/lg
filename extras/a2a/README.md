@@ -10,7 +10,9 @@ uv sync --frozen --extra dev --extra a2a
 uv run --no-sync python ../extras/a2a/server.py
 ```
 
-Set `A2A_RESEARCH_URL=http://127.0.0.1:9999/` in `backend/.env` and restart the API. Both `deep_research` and the supervisor's research agent will send queries to this endpoint. Leave it blank for local search.
+Set `A2A_RESEARCH_URL=http://127.0.0.1:9999/` in `backend/.env` and restart the API. Both `deep_research` and the supervisor's research agent will send queries to this endpoint. Team analysts read the returned excerpts. The reviewer can send a follow-up query through the same worker. Leave the URL blank for local search.
+
+The worker allows two Wikipedia searches at once. It queues Crossref searches separately to respect [Crossref's public request limits](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/). Each provider gets a 29-second deadline including queue time and one retry for transient failures. If one provider fails, the worker still returns evidence from the other.
 
 ## Probe the worker
 

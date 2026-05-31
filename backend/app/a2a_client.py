@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from functools import partial
+import asyncio
 from uuid import uuid4
 
 import httpx
@@ -11,7 +11,14 @@ from app.sources import ResearchError, Search, Source
 
 
 def select_search(url: str | None, local: Search) -> Search:
-    return partial(delegate_search, url) if url else local
+    async def search(query: str) -> list[Source]:
+        try:
+            async with asyncio.timeout(35):
+                return await delegate_search(url, query) if url else await local(query)
+        except TimeoutError as exc:
+            raise ResearchError("Source search timed out. Try again later.") from exc
+
+    return search
 
 
 async def delegate_search(url: str, query: str, *, transport=None) -> list[Source]:
@@ -43,6 +50,10 @@ async def delegate_search(url: str, query: str, *, transport=None) -> list[Sourc
         if not isinstance(sources, list):
             raise ResearchError("Expected a list of sources from the A2A worker.")
         return [Source.model_validate(source) for source in sources[:6]]
+    except httpx.TimeoutException as exc:
+        raise ResearchError("The A2A research worker timed out.") from exc
+    except httpx.HTTPStatusError as exc:
+        raise ResearchError(f"The A2A worker returned HTTP {exc.response.status_code}. Check A2A_RESEARCH_URL.") from exc
     except httpx.HTTPError as exc:
         raise ResearchError("Could not reach the A2A research worker.") from exc
     except (ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:

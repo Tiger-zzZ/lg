@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 
 from a2a.helpers import get_message_text, new_data_part, new_task_from_user_message, new_text_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -13,7 +14,7 @@ from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, Role, TaskState
 from starlette.applications import Starlette
 
-from app.sources import ResearchError, Search, search_sources
+from app.sources import ResearchError, Search, public_search, search_sources
 
 HOST = os.environ.get("A2A_HOST", "127.0.0.1")
 PORT = int(os.environ.get("A2A_PORT", "9999"))
@@ -70,13 +71,22 @@ class ResearchAgentExecutor(AgentExecutor):
 
 def build_app(*, executor: AgentExecutor | None = None, url: str = BASE_URL) -> Starlette:
     card = build_agent_card(url=url)
+    worker = executor or ResearchAgentExecutor()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with public_search() as search:
+            if executor is None:
+                worker.search = search
+            yield
+
     handler = DefaultRequestHandler(
-        agent_executor=executor or ResearchAgentExecutor(),
+        agent_executor=worker,
         task_store=InMemoryTaskStore(),
         agent_card=card,
     )
     routes = [*create_agent_card_routes(card), *create_jsonrpc_routes(handler, "/")]
-    return Starlette(routes=routes)
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
 app = build_app()
@@ -85,4 +95,4 @@ app = build_app()
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=HOST, port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT, loop="asyncio")
