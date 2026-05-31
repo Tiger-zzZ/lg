@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
+import openai
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -19,7 +21,7 @@ from app.graphs import GRAPH_BUILDERS, compile_graph
 from app.graphs.deep_research import report_path
 from app.mcp import load_mcp_tools
 from app.models import get_chat_model
-from app.sources import ResearchError, Search, search_sources
+from app.sources import ResearchError, Search, public_search
 from app.sse import encode_stream_item, sse_frame
 from app.store import open_store
 
@@ -27,15 +29,22 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings, *, model=None, search: Search = search_sources) -> FastAPI:
+def create_app(settings: Settings, *, model=None, search: Search | None = None) -> FastAPI:
+    use_claude_code = settings.research_provider == "claude-code"
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
+        async with (
+            open_checkpointer(settings) as checkpointer,
+            open_store(settings) as store,
+            public_search() as lookup,
+        ):
             chat = model or get_chat_model(settings)
-            tool_dir = Path(settings.workspace_dir) / "tools"
-            if settings.mcp_enabled:
+            tools = []
+            if settings.mcp_enabled and not use_claude_code:
+                tool_dir = Path(settings.workspace_dir) / "tools"
                 tool_dir.mkdir(parents=True, exist_ok=True)
-            tools = await load_mcp_tools(settings, str(tool_dir))
+                tools = await load_mcp_tools(settings, str(tool_dir))
             app.state.graphs = {
                 name: compile_graph(
                     name,
@@ -44,16 +53,16 @@ def create_app(settings: Settings, *, model=None, search: Search = search_source
                     store=store,
                     tools=tools,
                     workspace_dir=settings.workspace_dir,
-                    search=search,
+                    search=search or lookup,
                     a2a_research_url=str(settings.a2a_research_url) if settings.a2a_research_url else None,
                 )
-                for name in GRAPH_BUILDERS
+                for name in (["deep_research"] if use_claude_code else GRAPH_BUILDERS)
             }
             yield
 
     app = FastAPI(title="lg research", version="0.2.0", lifespan=lifespan)
     app.state.settings = settings
-    app.state.has_model = model is not None or bool(settings.openai_api_key)
+    app.state.has_model = use_claude_code or model is not None or bool(settings.openai_api_key)
     app.state.busy = set()
     app.add_middleware(
         CORSMiddleware,
@@ -81,6 +90,7 @@ class StreamRequest(BaseModel):
     message: str | None = None
     resume: Any | None = None
     draft_id: UUID | None = None
+    team: bool = False
 
 
 @router.get("/health")
@@ -92,7 +102,7 @@ async def health(request: Request) -> dict[str, Any]:
         "graphs": list(state.graphs),
         "llm_configured": state.has_model,
         "a2a_configured": bool(settings.a2a_research_url),
-        "model": settings.openai_model,
+        "model": "Claude Code" if settings.research_provider == "claude-code" else settings.openai_model,
         "checkpointer": "postgres" if settings.database_url else "memory",
     }
 
@@ -130,6 +140,26 @@ async def reserve_thread(request: Request, body: StreamRequest):
         busy.remove(body.thread_id)
 
 
+def _model_error(exc: Exception) -> str:
+    """Translate provider failures without echoing upstream payloads or credentials."""
+    if isinstance(exc, (TimeoutError, openai.APITimeoutError, httpx.TimeoutException)):
+        return "The model timed out. Try a shorter question or a faster model."
+    if isinstance(exc, (openai.APIConnectionError, httpx.RequestError)):
+        return "Could not reach the model provider. Check OPENAI_BASE_URL and network access."
+    if isinstance(exc, (openai.APIStatusError, httpx.HTTPStatusError)):
+        response = exc.response
+        if "budget_exceeded" in response.text.lower() or "insufficient_quota" in response.text.lower():
+            return "The model provider's budget or quota is exhausted. Check billing or switch providers."
+        if response.status_code in (401, 403):
+            return "Model access denied. Check OPENAI_API_KEY and model permissions."
+        if response.status_code == 429:
+            return "The model provider is rate limiting requests. Try again later."
+        if response.status_code in (400, 404, 422):
+            return "The provider rejected this model request. Check OPENAI_MODEL and OPENAI_BASE_URL."
+        return "The model provider is unavailable. Try again later."
+    return "Run failed. Check model access and server settings."
+
+
 @router.post("/runs/stream")
 async def stream_run(
     request: Request, body: StreamRequest = Depends(reserve_thread)
@@ -142,6 +172,10 @@ async def stream_run(
         raise HTTPException(status_code=400, detail="A message or decision is required.")
 
     research = body.graph_id == "deep_research"
+    if body.team and not research:
+        raise HTTPException(status_code=400, detail="Team mode is available for deep research.")
+    if body.team and not app.has_model:
+        raise HTTPException(status_code=400, detail="Configure a model to use team mode.")
     if not research and not app.has_model:
         raise HTTPException(status_code=400, detail="Set OPENAI_API_KEY to use this graph.")
     thread = str(body.thread_id) if research else f"{body.graph_id}:{body.thread_id}"
@@ -156,10 +190,13 @@ async def stream_run(
         elif snapshot.interrupts:
             raise HTTPException(status_code=409, detail="Review the pending draft first.")
 
-    payload = (
-        Command(resume=body.resume) if body.resume is not None
-        else {"messages": [HumanMessage(content=body.message)]}
-    )
+    if body.resume is not None:
+        decision = {"resume": body.resume, "draft_id": str(body.draft_id)} if research else body.resume
+        payload = Command(resume=decision)
+    else:
+        payload = {"messages": [HumanMessage(content=body.message)]}
+        if research:
+            payload["team"] = body.team
 
     async def event_source():
         try:
@@ -176,6 +213,6 @@ async def stream_run(
             yield sse_frame({"type": "error", "content": str(exc)})
         except Exception as exc:
             logger.error("Run failed in %s (%s)", body.graph_id, type(exc).__name__)
-            yield sse_frame({"type": "error", "content": "Run failed. Check model access and server settings."})
+            yield sse_frame({"type": "error", "content": _model_error(exc)})
 
     return StreamingResponse(event_source(), media_type="text/event-stream")

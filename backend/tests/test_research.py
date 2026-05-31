@@ -94,3 +94,41 @@ def test_internal_exception_does_not_reach_the_stream(settings):
         frames = run(client, thread(client), message="Question")
     assert frames[-1]["type"] == "error"
     assert "private diagnostics" not in str(frames)
+
+
+def test_revised_draft_must_pass_review(settings):
+    model = FakeToolChatModel(responses=[
+        AIMessage(content="example"),
+        AIMessage(content="Claim [1]"),
+        AIMessage(content="ACCEPTABLE but unsupported"),
+        AIMessage(content="Different claim [1]"),
+        AIMessage(content="REVISE. Still unsupported."),
+    ])
+    with TestClient(create_app(settings, model=model, search=search)) as client:
+        params = thread(client)
+        frames = run(client, params, message="Question")
+        assert [f["feedback"] for f in frames if "feedback" in f] == [
+            "ACCEPTABLE but unsupported", "REVISE. Still unsupported."
+        ]
+        assert frames[-1]["type"] == "error"
+        assert not any(f["type"] == "interrupt" for f in frames)
+        assert client.get(f"/threads/{params['thread_id']}/report").status_code == 404
+
+
+def test_budget_error_explains_the_cause_without_provider_text(settings):
+    import httpx
+    from openai import UnprocessableEntityError
+
+    class Unavailable(FakeToolChatModel):
+        async def ainvoke(self, messages, **kwargs):
+            body = {"code": "budget_exceeded", "message": "private account details"}
+            response = httpx.Response(
+                422, json=body, request=httpx.Request("POST", "https://example.org/chat")
+            )
+            raise UnprocessableEntityError("provider details", response=response, body=body)
+
+    with TestClient(create_app(settings, model=Unavailable(responses=[]))) as client:
+        frames = run(client, thread(client), message="Question")
+        assert frames[-1]["type"] == "error"
+        assert "budget" in frames[-1]["content"]
+        assert "private" not in str(frames)

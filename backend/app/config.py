@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, HttpUrl
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,6 +11,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8", env_ignore_empty=True, extra="ignore"
     )
 
+    research_provider: Literal["openai", "claude-code"] = "openai"
     openai_api_key: str = Field(default="", repr=False)
     openai_base_url: str | None = None
     openai_model: str = "gpt-4o-mini"

@@ -7,7 +7,17 @@ uv sync --frozen --extra dev --extra a2a
 uv run --no-sync uvicorn app.main:app --port 8000
 ```
 
-With no API key, `deep_research` searches Wikipedia and Crossref and prepares a source digest. Use English keywords for best coverage. With `OPENAI_API_KEY` in `backend/.env`, a planner generates up to three queries, a writer drafts the report and a reviewer checks the claims. The writer may revise once. Citation numbers are checked against the retrieved sources before approval.
+## Choose a model
+
+Set the following options in `backend/.env` and restart the API.
+
+| Mode | Configuration |
+| --- | --- |
+| Source digest | Leave the default provider and omit `OPENAI_API_KEY`. Search with English keywords and review excerpts directly. |
+| OpenAI-compatible chat | Set `OPENAI_API_KEY`. Choose `OPENAI_MODEL` and optionally set `OPENAI_BASE_URL`. |
+| Claude Code | Set `RESEARCH_PROVIDER=claude-code` with a signed-in `claude` CLI on the server's PATH. The API loads only `deep_research`, including team mode. |
+
+With a model, the planner launches up to three searches in parallel. The reviewer checks the draft against the original excerpts. It can request one follow-up search and one revision. A revised report must pass a second review before the graph asks for approval.
 
 See [the settings example](.env.example) and [A2A worker instructions](../extras/a2a/README.md). Search queries go to the configured worker or directly to the search providers. With a model configured, the question and excerpts also go to the model provider.
 
@@ -23,7 +33,13 @@ curl -N http://127.0.0.1:8000/runs/stream -H 'Content-Type: application/json' \
   -d '{"graph_id":"deep_research","thread_id":"<uuid>","message":"solar photovoltaics"}'
 ```
 
-Each server-sent event contains one JSON object. `progress` includes the stage and search queries. Each `source` has a numeric ID, title, URL and excerpt. The `interrupt` event contains `value.draft` and `value.draft_id`. Send the matching ID with `approve` or `reject`.
+Add `"team": true` to the initial message to assign a separate analyst to each query that returns evidence. Analysts read their own excerpts in parallel. The writer receives their cited notes and the source material. A standard report takes up to five model calls. Team mode adds up to four more.
+
+Each server-sent event contains one JSON object.
+
+- `progress` includes the stage and search queries. At the `analyst` stage, `analyst` identifies the reader, `source_ids` lists its evidence and `status` is `started` or `completed`. Completed events include `notes`. A reviewer requesting changes includes `feedback` in a review event.
+- `source` has a numeric ID, title, URL and excerpt. IDs follow query order and remain stable during follow-up searches.
+- `interrupt` contains `value.draft` and `value.draft_id`. Send the matching ID with `approve` or `reject`.
 
 ```sh
 curl -N http://127.0.0.1:8000/runs/stream -H 'Content-Type: application/json' \
@@ -35,7 +51,7 @@ Approval emits a `report` event with a download URL. `GET /threads/{thread_id}/r
 ## Runtime
 
 - `GET /health` shows model availability, A2A configuration and checkpoint storage. `GET /graphs` lists all graphs.
-- `hello` exercises tool approval. `supervisor` coordinates research, writing and critique. Both require a chat model and use the same thread and stream endpoints.
+- `hello` exercises tool approval. `supervisor` coordinates research, writing and critique. Both require an OpenAI-compatible model with tool calling. Supervisor events include the worker name in `agent`.
 - In-memory checkpoints expire on restart. Set `DATABASE_URL` to use PostgreSQL. Approved files live at `WORKSPACE_DIR/{thread_id}.md` in either mode.
 - The API is for local use. Run one worker and keep it on loopback. Thread IDs identify reports and the server has no login.
 

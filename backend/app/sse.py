@@ -51,7 +51,11 @@ def encode_stream_item(item: Any) -> Iterator[dict[str, Any]]:
         yield data
         return
     if mode == "messages":
-        yield from _encode_messages(data)
+        for frame in _encode_messages(data):
+            if len(item) == 3 and item[0]:
+                # A subgraph namespace ends in a run-specific task ID.
+                frame["agent"] = item[0][0].split(":", 1)[0]
+            yield frame
         return
     if mode == "updates":
         yield from _encode_updates(data)
